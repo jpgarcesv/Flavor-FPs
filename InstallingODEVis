@@ -1,0 +1,82 @@
+===============================
+ODEVisualization Installation Guide
+===============================
+
+# Step 0: Activate your Python virtual environment
+source ~/pyvenv/bin/activate
+# Ensure you are in the virtualenv where you want to install ODEVisualization
+
+# Step 1: Install Boost locally
+wget https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.gz
+tar -xvzf boost_1_85_0.tar.gz
+cd boost_1_85_0
+./bootstrap.sh --prefix=$HOME/boost
+./b2 install
+# Boost headers in $HOME/boost/include, libraries in $HOME/boost/lib
+
+# Step 2: Load CUDA module on the cluster
+module load cuda
+# or use the specific version on your cluster, e.g.:
+# module load cuda/12.2.1
+which nvcc
+# Example output:
+# /us1/spack/linux-rhel9-broadwell/gcc-13.1.0/cuda-12.2.1-.../bin/nvcc
+
+# Step 3: Install pybind11 in your virtualenv
+pip install pybind11
+# Needed for Python-C++ bindings
+
+# Step 4: Clone ODEVisualization and create build folder
+cd ~/
+git clone https://github.com/statphysandml/ODEVisualization.git
+cd ODEVisualization
+mkdir build
+cd build
+
+# Step 5: Configure CMake with Boost, CUDA, and pybind11
+# Set CMAKE_PREFIX_PATH to include pybind11
+export CMAKE_PREFIX_PATH=$(python -m pybind11 --cmakedir):$CMAKE_PREFIX_PATH
+
+cmake .. \
+  -DBOOST_ROOT=$HOME/boost \
+  -DCMAKE_CUDA_COMPILER=$(which nvcc) \
+  -DCMAKE_INSTALL_PREFIX=$HOME/.local
+# CMake now finds Boost, CUDA, and pybind11
+
+# Step 6: Build the C++ extension
+make -j
+
+# Step 7: Install the C++ library locally
+# If make install fails due to lib/lib64 issues:
+ln -s build/installed/lib64 build/installed/lib
+make install
+# Installs to $HOME/.local to avoid needing root
+
+# Step 8: Copy the compiled extension to the Python source folder
+cd ~/ODEVisualization
+# Find the compiled .so
+find build -name "odevisualization*.so"
+# Example output:
+# build/lib.linux-x86_64-cpython-3.9/odevisualization.cpython-39-x86_64-linux-gnu.so
+cp build/lib.linux-x86_64-cpython-3.9/odevisualization*.so odevis/
+# Python now can see the compiled extension
+
+# Step 9: Install the Python package in editable mode
+CMAKE_ARGS="-DBOOST_ROOT=$HOME/boost \
+-DCMAKE_CUDA_COMPILER=$(which nvcc) \
+-DCMAKE_INSTALL_PREFIX=$HOME/.local" pip install -e .
+
+# Step 10: Verify installation
+python
+>>> import odevis
+>>> odevis.__file__
+# Should point to:
+# /nfs/us0/garces/ODEVisualization/odevis/odevisualization.cpython-39-x86_64-linux-gnu.so
+
+# Step 11: Rebuilding after C++ code changes (dev workflow)
+cd build
+make -j
+cp lib.linux-x86_64-cpython-3.9/odevisualization*.so ../odevis/
+cd ..
+# Python will use the updated extension without reinstalling the package
+

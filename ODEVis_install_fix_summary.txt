@@ -1,0 +1,134 @@
+What I had to do:
+
+1) remove LorentzAttractor directory and run: python odevis/python/gen_ode_system.py -o examples/flow_equations/ -n "Lorentz Attractor" -fep examples/notebooks/lorentz_attractor/ -li 'MIT'
+
+2) python -m pip install -U pip wheel setuptools scikit-build-core ninja
+
+3) Overwrite the  lorentz_attractor_jacobian_equation.cu and  lorentz_attractor_flow_equation.cu files:
+ 	for f in $(grep -Rl "thrust::device" lorentz_attractor_jacobian_equation.cu); do   sed -E -i 's/(thrust::[a-z_]+)\(\s*thrust::device\s*,/\1(/g' "$f"; done
+
+
+
+
+
+
+
+
+ODEVisualization – Build Fix & Generation Steps (Discussion Summary)
+====================================================================
+
+Context
+-------
+- You attempted to install a generated example package (e.g., Three Point System / Lorentz Attractor) from ODEVisualization.
+- `pip install -e .` failed with a CMake build error during the CUDA/C++ extension compilation.
+- Root cause: generated CUDA sources used an explicit Thrust execution policy (`thrust::device`) such as
+  `thrust::fill(thrust::device, first, last, value);` which caused overload/compat issues.
+- Fix applied (Option A): remove the explicit execution policy so calls become `thrust::fill(first, last, value);`.
+  Thrust will infer the correct backend from device iterators.
+
+Key Principles We Used
+----------------------
+1) Ensure the generator uses the intended flow-equation pair by passing a correct `-fep` path **with a trailing slash**.
+2) Prefer absolute paths to avoid fallback to the default flow system (which may contain stale thrust code).
+3) If build fails, surface the **first** compiler error with verbose builds.
+4) Patch generated `.cu`/`.hpp` locally to remove `thrust::device` execution policy (fastest workaround).
+5) Clean rebuild with modern build backends (scikit-build-core + Ninja).
+
+Step-by-Step Commands
+---------------------
+
+A) Verify your flow-equation path and required files
+----------------------------------------------------
+```bash
+# From repo root
+FEP_DIR="$(pwd)/examples/notebooks/three_point_system/"
+OUT_DIR="$(pwd)/examples/flow_equations/"
+echo "FEP_DIR=${FEP_DIR}"
+echo "OUT_DIR=${OUT_DIR}"
+
+# Sanity check: both files must exist or generator may fall back
+ls -l "${FEP_DIR}/flow_equations.txt" "${FEP_DIR}/jacobian.txt"
+```
+
+B) Generate the custom project (absolute path + trailing slash)
+---------------------------------------------------------------
+```bash
+python odevis/python/gen_ode_system.py   -o "${OUT_DIR}"   -n "Three Point System"   -fep "${FEP_DIR}"   -li MIT
+```
+
+C) (Optional) Make the generator run noisier to debug path issues
+-----------------------------------------------------------------
+```bash
+# Python dev mode + import tracing (chatty)
+PYTHONWARNINGS=default python -X dev -v odevis/python/gen_ode_system.py   -o "${OUT_DIR}" -n "Three Point System" -fep "${FEP_DIR}" -li MIT
+
+# Linux-only: prove it opens your .txt files
+strace -f -e trace=file python odevis/python/gen_ode_system.py   -o "${OUT_DIR}" -n "Three Point System" -fep "${FEP_DIR}" -li MIT 2>&1 | grep -E 'flow_equations\.txt|jacobian\.txt|No such file'
+```
+
+D) Go to the generated package and attempt a verbose build
+----------------------------------------------------------
+```bash
+# Replace with your generated folder name
+PROJ="examples/flow_equations/ThreePointSystem"
+cd "${PROJ}"
+
+# Clean any previous build outputs
+git clean -fdx || true
+
+# Modern build stack + Ninja for clearer errors
+python -m pip install -U pip wheel setuptools scikit-build-core ninja pybind11[global] numpy
+
+# Verbose build via pip
+CMAKE_ARGS="-DCMAKE_VERBOSE_MAKEFILE=ON" pip install -e . -vv
+```
+
+E) If the build fails with a Thrust/CUDA error — apply Option A (local patch)
+-----------------------------------------------------------------------------
+```bash
+# From the generated project root (where src/ and include/ live)
+# 1) Inspect occurrences of explicit thrust policy
+grep -RIn "thrust::device" src include || true
+
+# 2) Strip the explicit policy from thrust calls (fill/copy/transform/etc.)
+for f in $(grep -Rl "thrust::device" src include); do
+  sed -E -i 's/(thrust::[a-z_]+)\(\s*thrust::device\s*,/(/g' "$f"
+done
+
+# 3) Clean and rebuild
+git clean -fdx || true
+CMAKE_ARGS="-DCMAKE_VERBOSE_MAKEFILE=ON" pip install -e . -vv
+```
+
+F) Quick import test
+--------------------
+```python
+from three_point_system import ThreePointSystem
+sys = ThreePointSystem()
+print(sys.dimension())
+```
+
+G) Common environment checks (if errors persist)
+-----------------------------------------------
+```bash
+python3 -V
+cmake --version
+gcc --version
+nvcc --version   # if building with CUDA
+```
+
+- If you do not have CUDA or prefer CPU-only, look for a CMake option to disable CUDA (names vary):
+```bash
+CMAKE_ARGS="-DODEVIS_ENABLE_CUDA=OFF" pip install -e . -vv
+```
+- If you have CUDA/GCC mismatch, select a supported host compiler for CUDA:
+```bash
+export CC=gcc-11 CXX=g++-11
+CMAKE_ARGS="-DCMAKE_CUDA_HOST_COMPILER=$(which g++-11)" pip install -e . -vv
+```
+
+Notes & Rationale
+-----------------
+- Removing `thrust::device` avoids brittle overload resolution issues across CUDA/Thrust versions while preserving device execution via device iterators.
+- Ensuring a correct `-fep` prevents the generator from falling back to a default system with potentially outdated kernels.
+- Verbose and manual builds (`cmake -S . -B build -G Ninja` then `cmake --build build -v -j1`) help surface the **first** actual compiler error, which is the most informative.
